@@ -91,6 +91,17 @@ def main(argv=None) -> int:
         else:
             p.add_argument("--level", choices=("exact", "touch", "type"), default="exact",
                            help="agreement level for the per-group tables (default: exact)")
+            p.add_argument("--count-ones-order", action="store_true",
+                           help="keep labels where labeler and player played different known 1s (left out by "
+                                "default: an order convention that is often not followed)")
+            p.add_argument("--players", type=Path, default=Path("review/quota.json"),
+                           help="quota file naming the players to report and their other accounts (default: "
+                                "review/quota.json; skipped if missing)")
+            p.add_argument("--self", dest="self_player", metavar="ACCOUNT",
+                           help="the labeler's own player account: also test whether the other players agree "
+                                "equally")
+            p.add_argument("--all-players", action="store_true",
+                           help="report every player, each account separately")
     args = ap.parse_args(argv)
 
     try:
@@ -153,7 +164,7 @@ def main(argv=None) -> int:
 
 
 def human_labels_command(args) -> int:
-    from .human_labels import agreement_report, collect, write_label_file  # numpy is needed only here
+    from .human_labels import agreement_report, collect, merge_players, read_players, write_label_file  # numpy is needed only here
     rows, problems = collect(args.label_dir, args.exports, args.submitted_only)
     if args.labeller:
         rows = [r for r in rows if r["labeller"] in args.labeller]
@@ -163,7 +174,13 @@ def human_labels_command(args) -> int:
         write_label_file(rows, args.out)
         print(f"{len(rows)} labels -> {args.out}")
     else:
-        print("\n".join(agreement_report(rows, args.level)))
+        notes = []
+        if not args.all_players and args.players.exists():
+            rows, left = merge_players(rows, read_players(args.players))
+            merged = sorted({(r["account"], r["player"]) for r in rows if r["account"] != r["player"]})
+            notes.append(f"Players from {args.players}: {len(left)} labels of other players left out"
+                         + "".join(f"; {a} counted as {p}" for a, p in merged))
+        print("\n".join(notes + agreement_report(rows, args.level, not args.count_ones_order, args.self_player)))
     return 0
 
 

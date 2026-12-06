@@ -9,7 +9,8 @@ import pytest
 
 from hanabi_data.decision import views
 from hanabi_data.human_labels import (MIN_GAMES, agreement_report, agrees, cluster_interval, cohen_kappa, collect,
-                                      current_labels, label_rows, shrink, to_arrays, write_label_file)
+                                      current_labels, label_rows, merge_players, ones_order_only, read_players,
+                                      shrink, to_arrays, write_label_file)
 from hanabi_data.record import load_game
 from hanabi_data.trajectory import encode_move, trajectory
 from helpers import EXAMPLES
@@ -182,3 +183,33 @@ def test_cluster_interval():
     assert cluster_interval({g: [True] for g in range(MIN_GAMES - 1)}) == (None, None)
     lo, hi = cluster_interval({g: [g % 2 == 0] * 10 for g in range(20)})
     assert lo < 0.5 < hi
+
+
+def test_playing_a_different_known_one(record):
+    """Game 78921, seat 0, turn 3: slots 2-5 are known 1s and slot 5 was played. Another known 1 is only an
+    order disagreement; an unknown card, or a discard, is not."""
+    view = list(views(record, 0))[2]
+    slots = {sl["slot"]: sl for sl in view["obs"]["hands"][0]["slots"]}
+    assert view["label"]["slot"] == 5 and all(slots[s]["know"]["ranks"] == "1" for s in (2, 3, 4, 5))
+    assert slots[1]["know"]["ranks"] != "1"
+
+    def row(kind, slot):
+        r, = label_rows(record, [ev("label", 3, 0, choice={"type": kind, "card": slots[slot]["card"]})], {})
+        return r
+    other_one = row("play", 2)
+    assert not agrees(other_one)["exact"] and ones_order_only(other_one)
+    assert not ones_order_only(row("play", 1))
+    assert not ones_order_only(row("discard", 2))
+    assert not ones_order_only(row("play", 5))  # the same move
+    report = agreement_report([other_one, row("play", 5)], ignore_ones_order=True)
+    assert report[0].startswith("Left out: 1 labels") and report[1].startswith("1 labels")
+
+
+def test_players_from_the_quota_file(tmp_path):
+    path = tmp_path / "quota.json"
+    path.write_text(json.dumps({"target": 400, "players": {"amy": [], "bo": ["bo2", "bo3"]}}))
+    players = read_players(path)
+    assert players == {"amy": "amy", "bo": "bo", "bo2": "bo", "bo3": "bo"}
+    kept, left = merge_players([{"player": n} for n in ("amy", "bo2", "zed")], players)
+    assert [(r["player"], r["account"]) for r in kept] == [("amy", "amy"), ("bo", "bo2")]
+    assert left == [{"player": "zed"}]

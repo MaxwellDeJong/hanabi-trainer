@@ -7,12 +7,16 @@ labeler's choice is stored as factored fields (`type`, `slot`, `target`, `value`
 choice plus every `also_ok` move as masks in the legal shape (`ok_play`, `ok_discard`, `ok_clue`).
 
     uv run python -m hanabi_data labels review/labels --out data/human_labels     # the label file
-    uv run python -m hanabi_data agreement review/labels                          # agreement report
+    uv run python -m hanabi_data agreement review/labels --self harikari.live     # agreement report
 
 `agreement_report` compares each label with the move actually recorded at that turn, at three levels:
 - **exact**: the same move, or a move the labeler marked `also_ok`;
 - **touch**: also counts a clue to the same player that touches the same cards (colour vs rank, say);
 - **type**: the same kind of move (play, discard, colour clue, rank clue).
+
+With `ignore_ones_order`, labels where the labeler and the player each played a different card the player knew
+to be a 1 are left out: our convention orders such plays (left to right, starting hand right to left), but
+the order matters little and is often not followed (`ones_order_only`).
 """
 from __future__ import annotations
 
@@ -152,6 +156,9 @@ def label_rows(record: dict, events: List[dict], sessions: Dict[str, dict]) -> L
                 "labelled": _move_facts(choice, view), "also_ok_facts": [
                     _move_facts(encode_move(m, view, seat=seat), view) for m in e.get("also_ok") or []],
                 "recorded": _move_facts(actual, view), "meta": view["meta"],
+                "board": {k: view["obs"]["board"].get(k) for k in ("clues", "score", "strikes", "deck", "pace")},
+                "own_ranks": [sl["know"]["ranks"] for sl in sorted(view["obs"]["hands"][0]["slots"],
+                                                                   key=lambda sl: sl["slot"])],
             })
     return rows
 
@@ -220,6 +227,35 @@ def agrees(row: dict) -> dict:
     exact = rec["mask"] in {tuple(k) for k in row["ok"]}
     touch = exact or (rec["touch"] is not None and any(m["touch"] == rec["touch"] for m in mine))
     return {"exact": exact, "touch": touch, "type": rec["type"] == row["labelled"]["type"]}
+
+
+def read_players(path: Union[str, Path]) -> Dict[str, str]:
+    """Account name -> player, from the review tool's quota file (`review/quota.json`): each core player
+    maps to itself and their other accounts map to them."""
+    out = {}
+    for name, aliases in json.loads(Path(path).read_text())["players"].items():
+        out[name] = name
+        out.update({a: name for a in aliases})
+    return out
+
+
+def merge_players(rows: List[dict], players: Dict[str, str]) -> tuple:
+    """(rows of the listed players, each with `player` set to the person, rows left out)."""
+    kept, left = [], []
+    for r in rows:
+        if r["player"] in players:
+            kept.append({**r, "player": players[r["player"]], "account": r["player"]})
+        else:
+            left.append(r)
+    return kept, left
+
+
+def ones_order_only(row: dict) -> bool:
+    """The labeler and the player played different cards, both known to the player to be 1s: a
+    disagreement only about which 1 to play first."""
+    lab, rec, ranks = row["labelled"]["mask"], row["recorded"]["mask"], row.get("own_ranks")
+    return (ranks is not None and lab[0] == rec[0] == "play" and lab != rec and not agrees(row)["exact"]
+            and ranks[lab[1]] == "1" and ranks[rec[1]] == "1")
 
 
 def cohen_kappa(pairs: List[tuple]) -> Optional[float]:
@@ -295,13 +331,23 @@ def _pct(x: Optional[float]) -> str:
     return "  –  " if x is None else f"{100 * x:4.0f}%"
 
 
-def agreement_report(rows: List[dict], level: str = "exact") -> List[str]:
-    """A plain-text report: overall agreement, per player (raw, interval by game, shrunk), labeler ×
-    player, and by `meta` bucket. `level` (exact, touch or type) is the one used for the per-group tables."""
+def agreement_report(rows: List[dict], level: str = "exact", ignore_ones_order: bool = False,
+                     self_player: Optional[str] = None) -> List[str]:
+    """A plain-text report: overall agreement, per player (raw, interval by game, shrunk, kappa over move
+    types), labeler × player, and by `meta` bucket. `level` (exact, touch or type) is the one used for the
+    per-group tables. `ignore_ones_order` leaves out the labels `ones_order_only` picks. Ends with the
+    situation-adjusted comparison of players (`agreement_model`); `self_player` is the labeler's own account."""
+    dropped = []
+    if ignore_ones_order:
+        dropped = [r for r in rows if ones_order_only(r)]
+        rows = [r for r in rows if not ones_order_only(r)]
     if not rows:
         return ["no labels"]
     ag = [agrees(r) for r in rows]
-    lines = [f"{len(rows)} labels · {len({r['game_id'] for r in rows})} games · "
+    lines = ([f"Left out: {len(dropped)} labels that only play a different known 1 "
+              f"({', '.join(f'{k} {v}' for k, v in Counter(r['player'] for r in dropped).most_common())})"]
+             if ignore_ones_order else [])
+    lines += [f"{len(rows)} labels · {len({r['game_id'] for r in rows})} games · "
              f"{len({(r['game_id'], r['viewer']) for r in rows})} seats · "
              f"labelers: {', '.join(f'{k} {v}' for k, v in Counter(r['labeller'] for r in rows).most_common())}",
              ""]
@@ -324,14 +370,19 @@ def agreement_report(rows: List[dict], level: str = "exact") -> List[str]:
             groups[key(r)][r["game_id"]].append(a[level])
         counts = {g: (sum(map(sum, by_game.values())), sum(map(len, by_game.values())))
                   for g, by_game in groups.items()}
+        kappas = defaultdict(list)
+        for r in rows:
+            kappas[key(r)].append((r["labelled"]["type"], r["recorded"]["type"]))
         shrunk = shrink(counts)
         out = ["", f"{title} ({level} agreement; interval: 95% bootstrap over games, "
-               f"shown from {MIN_GAMES} games; shrunk: empirical Bayes)",
-               f"  {'':<28}{'labels':>7}{'games':>6}{'raw':>7}{'interval':>15}{'shrunk':>8}"]
+               f"shown from {MIN_GAMES} games; shrunk: empirical Bayes; kappa: over move types)",
+               f"  {'':<28}{'labels':>7}{'games':>6}{'raw':>7}{'interval':>15}{'shrunk':>8}{'kappa':>7}"]
         for g, (h, n) in sorted(counts.items(), key=lambda kv: -kv[1][1]):
             lo, hi = cluster_interval(groups[g])
             ci = "      –      " if lo is None else f"{_pct(lo)}–{_pct(hi).strip():>4}"
-            out.append(f"  {str(g)[:28]:<28}{n:>7}{len(groups[g]):>6}{_pct(h / n):>7}{ci:>15}{_pct(shrunk[g]):>8}")
+            k = cohen_kappa(kappas[g])
+            out.append(f"  {str(g)[:28]:<28}{n:>7}{len(groups[g]):>6}{_pct(h / n):>7}{ci:>15}{_pct(shrunk[g]):>8}"
+                       f"{'–' if k is None else f'{k:.2f}':>7}")
         return out
 
     lines += table(lambda r: r["player"], "By player (whose move was recorded)")
@@ -352,4 +403,6 @@ def agreement_report(rows: List[dict], level: str = "exact") -> List[str]:
                       "their rates are mostly noise."]
     if len({r["labeller"] for r in rows}) > 1:
         lines.append("Note: several labelers, so per-player rates mix labeler and player (see Labeler / player).")
+    from .agreement_model import adjusted_report
+    lines += adjusted_report(rows, [a[level] for a in ag], level, self_player)
     return lines

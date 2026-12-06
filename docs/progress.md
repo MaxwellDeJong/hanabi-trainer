@@ -26,7 +26,7 @@ before (3 in `examples/`) all match hanab.live's reducer with 0 errors.
 | **Downloader** | `hanabi_data/download.py` | Polite: one request at a time, oldest first, ≤0.5 request/s, cached and resumable, stops at the first problem, logs to `download_log.jsonl`. One fixed User-Agent, as promised to the owner. Bulk mode: `--listing` targets (13,966 missing, ~8 h), a terms file required past 20 missing exports, UTC window, pilot runs (`--max-requests`, `--sample`). Logs enough to diagnose any stop: status, headers, timing, the failed reply kept in `failed/`, a `crash` record with traceback, SIGTERM/SIGHUP stops. `--skip FILE` leaves out games that fail every time, each with a reason. Used for the 10 games in `target_games.txt`, the **100-game pilot on 2026-10-04** and the **full run, 2026-10-04/05**: 13,866 games in 8.1 h, no errors or retries (2026-10-06 entry). **The owner agreed 2026-10-02** (`data/download_terms.json`, tracked). Nothing left to fetch |
 | **Move filtering** | `hanabi_data/filters.py`, `docs/label-filtering.md` | Two **agreed** filters (`play_clued_5_no_4`, `discard_clued_5_live`; D8, 2026-10-06), in `meta.filters` and the trajectories' `filters` bitmask, and the `filters` report. On the full corpus: 527 and 49 catches, all but one the game's last move. Catch rate too low; ideas sketched in `label-filtering.md` §6.2, outside the current scope |
 | **Review tool** | `review/` | **Inspect** (full bundle, any seat's view, checks, JSON; reached from the admin view) and **Label** (one seat per session, anonymised players, speedrun controls, moves apply at once, Tab hint, Backspace undo with replay, manual or auto-advance, the site's sounds, mismatch cue, Submit with fireworks). Several labelers: claims, board by game ID, 24-hour expiry, admin view. gzip for sharing through a tunnel. Label data in `review/labels/` (2026-11-26): 34 submitted sessions, 465 labels in force over 32 games (hari 350, tester1 75, cf_tester 40). `review/pool.txt` limits the bundles to a 72-game labeling pool |
-| **Human labels** | `hanabi_data/human_labels.py` | Labels in force → rows keyed by (`game_id`, `viewer`, `step`): `labels.npz` (choice as step fields, choice + `also_ok` as legal-shape masks) + `labels.jsonl`. `agreement` report: exact / touch / type agreement with the recorded move, kappa over move types, per player and labeler with game-clustered intervals and empirical-Bayes shrinkage, and by `meta` bucket. CLI: `labels`, `agreement` |
+| **Human labels** | `hanabi_data/human_labels.py` | Labels in force → rows keyed by (`game_id`, `viewer`, `step`): `labels.npz` (choice as step fields, choice + `also_ok` as legal-shape masks) + `labels.jsonl`. `agreement` report: exact / touch / type agreement with the recorded move, kappa over move types, per player and labeler with game-clustered intervals and empirical-Bayes shrinkage, and by `meta` bucket. Since 2026-12-06: players merged from `review/quota.json`, known-1 order disagreements left out, kappa per group, and a situation-adjusted comparison (`agreement_model.py`). CLI: `labels`, `agreement` |
 
 **Known gaps**
 - No sign-in: the labeler name is typed, and `#/admin` and Inspect are open to anyone who can reach the server.
@@ -47,10 +47,57 @@ before (3 in `examples/`) all match hanab.live's reducer with 0 errors.
 - Share the review tool with a few labelers through a tunnel; decide on sign-in before hosting.
 - Capture another live game (All or Nothing, 3+ players, with an `init` message).
 - ~~Later for trajectories: the human-label file (`representation.md` §8.8).~~ Done 2026-11-25.
-- More labels from a single labeler across many games and players, then re-read the agreement report.
-  Target since 2026-11-26: 400 labeled actions from each of the 5 core players (`review/quota.json`).
-- Drop the non-core players (9 accounts, 804 actions, probably still learning) from the agreement report and,
-  later, from training; merge `taptothebeat2` into `taptothebeat`.
+- ~~More labels from a single labeler across many games and players~~: the 400-per-player target was met
+  2026-12-06 (2026-12-06 entry).
+- Re-label ~150 positions blind, to measure the labeler's own consistency (the ceiling for every agreement rate).
+- Read the disagreements per player (labeler clues where the player discards or plays).
+- Decide how training treats the labeled games (126 of 139 are in train): leave them out of training if the
+  labels are to evaluate a model.
+- Drop the non-core players (9 accounts, 804 actions, probably still learning) from training (the agreement
+  report already leaves them out).
+
+---
+
+## 2026-12-06 · Label target met; adjusted agreement report ✅
+
+**Labels**: 2,003 labels in force (139 games, 199 seats, all sessions submitted): about 400 per core player.
+The label data is backed up by hand to another disk; it is still not committed.
+
+**Report changes** (`uv run python -m hanabi_data agreement review/labels --self harikari.live`):
+- Players come from `review/quota.json` (`--players`): other accounts are merged (`taptothebeat2` →
+  `taptothebeat`), unlisted players left out (`--all-players` to keep every account apart).
+- Labels where the labeler and the player each play a different card the player *knows* to be a 1 are left out
+  (`ones_order_only`; `--count-ones-order` keeps them): our 1s order convention is often not followed and
+  matters little. 21 labels (shocksteel 9). They are rare because the case is: of 95 labels where the player
+  played a known 1 with another in hand, the labeler chose the same 1 in 66. Of all 94 play-vs-play
+  disagreements, 3 more involve two actual 1s the player didn't both know, 8 two cards known to be the same
+  other rank; the rest are real disagreements.
+- Kappa over move types for every group.
+- **Adjusted for the situation** (`hanabi_data/agreement_model.py`): logistic regression of agreement on
+  player + moves from the end, final misplay run, won, player count, clue tokens and strikes (not the
+  recorded move type: that is the player's style). Adjusted rate = mean prediction over all labels as that
+  player; game-clustered sandwich covariance, delta method, Wald test of equal agreement. The analytic
+  intervals match a 400-replicate game bootstrap to about a point. Tests: `tests/test_agreement_model.py`.
+
+**Result** (exact agreement, 1,982 labels):
+
+| Player | Labels | Raw | Adjusted | 95% interval | Kappa (types) |
+|---|---|---|---|---|---|
+| harikari.live (self) | 396 | 76% | 74% | 68–80% | 0.73 |
+| taptothebeat | 396 | 61% | 61% | 57–64% | 0.56 |
+| pour1out4bga | 397 | 60% | 60% | 55–64% | 0.56 |
+| shocksteel | 392 | 56% | 56% | 51–61% | 0.56 |
+| thebishop | 401 | 53% | 55% | 48–61% | 0.49 |
+
+- The labeler agrees with their own past play 13–19 points more than with any other player (each interval
+  excludes 0); adjusting for the situation barely changes this, though 257 of the 396 self labels are from
+  2-player games.
+- The four other players can't be told apart: equal agreement p = 0.22 (chi2 4.4, df 3); the largest gap,
+  taptothebeat − thebishop, is +6 points (−1 to +13). More labels would be needed to separate them, worth it
+  only if the answer would change a decision.
+- Situation: agreement drops 2-3 moves from the end (odds ratio 0.46) and almost vanishes in a final misplay
+  run (0.06); with 0 clue tokens it is higher (1.71, the choices are fewer). Player count, won/lost and strikes
+  matter little once the rest is in.
 
 ---
 
