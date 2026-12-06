@@ -1,0 +1,11 @@
+{
+  "_comment": "Labels wanted per player (labels.py Store.quota_progress; the lobby's 'Start a seat that needs labels' button). Only these players count; each maps to the other account names of the same person.",
+  "target": 400,
+  "players": {
+    "harikari.live": [],
+    "pour1out4bga": [],
+    "shocksteel": [],
+    "thebishop": [],
+    "taptothebeat": ["taptothebeat2"]
+  }
+}

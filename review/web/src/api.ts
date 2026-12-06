@@ -196,8 +196,36 @@ export interface AdminSession extends SessionSummary {
   median_ms: number | null;
 }
 
+/** The per-player target as the lobby sees it: no player names. */
+export interface QuotaSummary {
+  /** Labels wanted per player. */
+  target: number;
+  players: number;
+  /** Players still short of the target, counting seats in progress. */
+  short: number;
+  /** Their actions still needed, in all. */
+  remaining: number;
+  /** Short players with an open seat in the pool. */
+  available: number;
+}
+
+export interface QuotaPlayer {
+  player: string;
+  aliases: string[];
+  /** Own turns of seats with an active or submitted session. */
+  claimed: number;
+  labelled: number;
+  /** Own turns of submitted seats. */
+  submitted: number;
+  /** Own turns of open seats in the pool. */
+  open: number;
+  open_seats: number;
+  remaining: number;
+}
+
 export interface AdminReport {
   generated: string;
+  quota: { target: number; players: QuotaPlayer[] } | null;
   totals: {
     games: number;
     labelable_games: number;
@@ -267,9 +295,10 @@ export const listSessions = (labeller: string): Promise<SessionSummary[]> =>
   call(`/api/sessions?labeller=${encodeURIComponent(labeller)}`);
 export const getBoard = (labeller: string): Promise<BoardGame[]> =>
   call(`/api/board?labeller=${encodeURIComponent(labeller)}`);
-/** A random open seat, or the given one from the board. */
-export const startSession = (labeller: string, pick?: { game_id: number; seat: number }): Promise<LabelView> =>
+/** A random open seat, the given one from the board, or (`quota`) a seat of a player short of the target. */
+export const startSession = (labeller: string, pick?: { game_id: number; seat: number } | { quota: true }): Promise<LabelView> =>
   call("/api/sessions", { labeller, ...pick });
+export const getQuota = (): Promise<QuotaSummary | null> => call("/api/quota");
 export const getAdmin = (): Promise<AdminReport> => call("/api/admin");
 export const getSession = (sid: string): Promise<LabelView> => call(`/api/sessions/${sid}`);
 export const sessionAction = (sid: string, action: string, body: Record<string, unknown> = {}): Promise<LabelView> =>

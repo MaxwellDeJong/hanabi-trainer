@@ -177,3 +177,83 @@ def test_old_sessions_still_load(store):
     del raw["submitted"]
     store._save(raw)
     assert labels.session_summary(store, store.session(s["session_id"]))["status"] == "active"
+
+
+# ---- Per-player target (review/quota.json) ------------------------------------------------------------
+
+def quota_store(tmp_path, bundles, target, players):
+    q = tmp_path / "quota.json"
+    q.write_text(json.dumps({"target": target, "players": players}))
+    return Store(tmp_path / "labels", bundles, quota=q)
+
+
+def progress(store):
+    return {r["player"]: r for r in store.quota_progress()["players"]}
+
+
+def test_quota_progress_counts_claimed_own_turns_and_aliases(tmp_path, bundles):
+    # thebishop is an alias of a core player; harikari.live isn't core and never counts.
+    store = quota_store(tmp_path, bundles, 400, {"pour1out4bga": [], "bob": ["thebishop"]})
+    p = progress(store)
+    assert set(p) == {"pour1out4bga", "bob"} and p["bob"]["aliases"] == ["thebishop"]
+    b = store.bundle(GAME)
+    pour_own = len(labels.own_turns(b, 0)) + len(labels.own_turns(store.bundle(78921), 0))
+    assert (p["pour1out4bga"]["claimed"], p["pour1out4bga"]["open"]) == (0, pour_own)
+    assert p["bob"]["open"] == len(labels.own_turns(b, 1)) and p["bob"]["remaining"] == 400
+
+    sid = store.start("ann", GAME, 1)["session_id"]  # thebishop's seat: claimed as soon as it starts
+    p = progress(store)
+    assert p["bob"]["claimed"] == len(labels.own_turns(b, 1)) and p["bob"]["labelled"] == 0 and p["bob"]["open"] == 0
+    play_to_end(store, sid)
+    store.submit(sid)
+    p = progress(store)
+    assert p["bob"]["labelled"] == p["bob"]["submitted"] == p["bob"]["claimed"]
+    assert p["bob"]["remaining"] == 400 - p["bob"]["claimed"]
+
+
+def test_quota_start_only_hands_out_players_short_of_the_target(tmp_path, bundles):
+    # pour1out4bga's target is met by the 78921 seat alone; thebishop (as "bob") is far from it.
+    store = quota_store(tmp_path, bundles, 6, {"pour1out4bga": [], "bob": ["thebishop"]})
+    store.start("ann", 78921, 0)
+    s = store.start("ann", quota=True)
+    assert (s["game_id"], s["seat"], s["chosen_by"]) == (GAME, 1, "quota")  # the only open seat of a short player
+    # bob is still short (3 turns of 6) but has no open seat; pour1out4bga's 78822 seat is open, but they're
+    # at the target; harikari.live isn't core.
+    with pytest.raises(LabelError, match="no open seats") as e:
+        store.start("ann", quota=True)
+    assert e.value.status == 409
+    summary = labels.quota_summary(store)
+    assert summary == {"target": 6, "players": 2, "short": 1, "remaining": 3, "available": 0}
+    assert "pour1out4bga" not in json.dumps(summary)  # the lobby stays blind to who is who
+
+
+def test_quota_start_when_every_player_is_at_the_target(tmp_path, bundles):
+    store = quota_store(tmp_path, bundles, 3, {"bob": ["thebishop"]})
+    store.start("ann", GAME, 1)
+    with pytest.raises(LabelError, match="every player"):
+        store.start("ann", quota=True)
+
+
+def test_quota_start_with_no_open_seat_left(tmp_path, bundles):
+    store = quota_store(tmp_path, bundles, 400, {"bob": ["thebishop"]})
+    store.start("ann", GAME, 1)
+    with pytest.raises(LabelError, match="no open seats"):
+        store.start("ann", quota=True)
+    assert labels.quota_summary(store)["available"] == 0
+
+
+def test_quota_start_prefers_seats_that_fit_the_remaining_count(tmp_path, bundles):
+    store = quota_store(tmp_path, bundles, 5, {"pour1out4bga": []})
+    sizes = {g: len(labels.own_turns(store.bundle(g), 0)) for g in (GAME, 78921)}
+    fits = [g for g, n in sizes.items() if n <= 5]
+    for _ in range(5):
+        s = store.start("ann", quota=True)
+        assert s["game_id"] in (fits or [min(sizes, key=sizes.get)])
+        store._save({**s, "expired": labels._now()})  # free it again
+
+
+def test_no_quota(store):
+    assert store.quota_progress() is None and labels.quota_summary(store) is None
+    assert labels.admin_report(store)["quota"] is None
+    with pytest.raises(LabelError, match="no per-player target"):
+        store.start("ann", quota=True)

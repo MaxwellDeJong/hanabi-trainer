@@ -48,6 +48,33 @@ before (3 in `examples/`) all match hanab.live's reducer with 0 errors.
 - Capture another live game (All or Nothing, 3+ players, with an `init` message).
 - ~~Later for trajectories: the human-label file (`representation.md` §8.8).~~ Done 2026-11-25.
 - More labels from a single labeler across many games and players, then re-read the agreement report.
+  Target since 2026-11-26: 400 labeled actions from each of the 5 core players (`review/quota.json`).
+- Drop the non-core players (9 accounts, 804 actions, probably still learning) from the agreement report and,
+  later, from training; merge `taptothebeat2` into `taptothebeat`.
+
+---
+
+## 2026-11-26 · Per-player label target, bigger labeling pool ✅
+
+All labeler names so far (hari, tester1, cf_tester) are one person, who is also the player harikari.live, so
+harikari.live's agreement is self-agreement. On 542 labels (39 games): exact 66% overall, harikari.live 76%
+(68–84%, 17 games), the other players 57% (51–62%, 24 games).
+
+**Target**: 400 labeled actions from each core player: harikari.live, pour1out4bga, shocksteel, thebishop and
+taptothebeat (with taptothebeat2, the same person). 2,000 labels, ~0.7% of the corpus's 294,602 actions. At
+400 labels a player's exact rate is good to about ±5–7 points (games cluster the labels), enough for a
+10-point difference between two players. The other 9 accounts have 5–191 actions each and are left out.
+`review/quota.json` holds the target and the aliases.
+
+**Pool**: 109 games added to `review/pool.txt` (181 in all; seed 20261126): corpus games with ≥ 15 turns and
+only core players, drawn while they had a move by a player short of 1.5× their remaining actions. Open
+actions in the pool now: harikari.live 1,568, pour1out4bga 1,055, shocksteel 1,025, thebishop 596,
+taptothebeat 564 (remaining 135 / 208 / 349 / 395 / 371). 181 bundles, all checks passed.
+
+**"Start a seat that needs labels"** (lobby; `Store.start(quota=True)`, `POST /api/sessions {quota: true}`):
+an open seat of the player with the most remaining, preferring seats that don't take them past 400.
+Claimed seats count from their start. The lobby shows only the totals still needed (`GET /api/quota`); the
+admin view has a "Labels per player" table with real names. Tests in `tests/test_review_labels.py`.
 
 ---
 

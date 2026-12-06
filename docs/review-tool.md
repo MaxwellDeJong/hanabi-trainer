@@ -170,6 +170,18 @@ know about their own cards; needs a key other than Tab, which is the hint).
 
 - **Claims.** A (game, seat) with an active or submitted session is claimed and can't be started again,
   whether picked from the board or at random. "Start a random open seat" picks only unclaimed seats.
+- **Per-player target** (added 2026-11-26). `review/quota.json` sets how many labeled actions are wanted from
+  each core player (400) and which account names are the same person (`taptothebeat2` counts as
+  `taptothebeat`); other players don't count. A player's actions are *claimed* by the own turns of their
+  seats with an active or submitted session, so a seat counts from the moment it's started.
+  **"Start a seat that needs labels"** (lobby) hands out an open seat of the player with the most remaining
+  (target − claimed; ties at random), choosing at random among their seats that don't take them past the
+  target, or their smallest seat if none fits. The session records `chosen_by: "quota"`. The lobby shows only
+  how many labels are still needed and from how many players, never who: labelers stay blind to the player.
+  The admin view's "Labels per player" table shows each one with real names and a progress bar out of the
+  target (submitted, in progress, still to label), a "Toward the target" tile sums it (each player capped
+  at the target), and the table flags a player whose open
+  actions in the pool are fewer than their remaining.
 - **Expiry.** A session not submitted within 24 hours of its start expires, so abandoned sessions don't
   hold seats. Its events are deleted from `<game_id>.jsonl`, the session file is kept with `expired` set
   (so reopening it says it expired: 410), and it no longer counts anywhere: the seat is open again, and

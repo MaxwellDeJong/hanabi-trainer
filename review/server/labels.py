@@ -29,6 +29,7 @@ from bundle import ANON_NAMES
 ROOT = Path(__file__).resolve().parents[2]
 BUNDLES = ROOT / "review" / "build" / "bundles"
 LABELS = ROOT / "review" / "labels"
+QUOTA = ROOT / "review" / "quota.json"
 SERVER = "new.playhanabi.com"
 TOOL = "review/0.3"
 SUITS = "RYGBPT"
@@ -58,6 +59,19 @@ def _parse(iso):
     return datetime.fromisoformat(iso.replace("Z", "+00:00"))
 
 
+def load_quota(path):
+    """The per-player label target (review/quota.json), or None without one. Returns {target, players: the core
+    players in file order, alias: every account name -> its core player}."""
+    if path is None or not Path(path).exists():
+        return None
+    q = json.loads(Path(path).read_text())
+    alias = {}
+    for name, others in q["players"].items():
+        for a in (name, *others):
+            alias[a] = name
+    return {"target": int(q["target"]), "players": list(q["players"]), "alias": alias}
+
+
 def load_bundle(game_id, bundles=BUNDLES):
     path = Path(bundles) / f"{int(game_id)}.json"
     if not path.exists():
@@ -71,10 +85,12 @@ def load_bundle(game_id, bundles=BUNDLES):
 
 
 class Store:
-    def __init__(self, root=LABELS, bundles=BUNDLES, expire_after=EXPIRE_AFTER):
+    def __init__(self, root=LABELS, bundles=BUNDLES, expire_after=EXPIRE_AFTER, quota=None):
         self.root = Path(root)
         self.bundles = Path(bundles)
         self.expire_after = expire_after
+        # The per-player target: a path to a quota.json, or its parsed form (load_quota). None: no target.
+        self.quota = quota if isinstance(quota, dict) or quota is None else load_quota(quota)
         (self.root / "sessions").mkdir(parents=True, exist_ok=True)
 
     # ---- Games ------------------------------------------------------------------------------------
@@ -158,15 +174,73 @@ class Store:
             out.setdefault((s["game_id"], s["seat"]), []).append(s)
         return out
 
-    def start(self, labeller, game_id=None, seat=None):
-        """A new session: the given (game, seat) or, without a game, a random unclaimed one.
-        A claimed seat is never handed out again (§4.4)."""
+    def quota_progress(self, sessions=None):
+        """Per core player (self.quota): how many of their actions are claimed (own turns of seats with an active
+        or submitted session, which become labels once submitted), labelled so far, and still open in the pool.
+        `remaining` = target - claimed. Each player's `open_seats` lists (game_id, seat, own turns). None without
+        a quota."""
+        q = self.quota
+        if q is None:
+            return None
+        sessions = self.sessions() if sessions is None else sessions
+        claims = self.claims(sessions)
+        rows = {p: {"player": p, "aliases": sorted(a for a, c in q["alias"].items() if c == p and a != p),
+                    "claimed": 0, "labelled": 0, "submitted": 0, "open": 0, "open_seats": []} for p in q["players"]}
+        events = {}  # game_id -> its events, read once
+        for game_id in self.game_ids():
+            b = self.bundle(game_id)
+            errors = check_errors(b)
+            for k, name in enumerate(b["game"]["export"]["players"]):
+                row = rows.get(q["alias"].get(name))
+                if row is None:
+                    continue
+                n_own = len(own_turns(b, k))
+                on = claims.get((game_id, k), [])
+                if on:
+                    row["claimed"] += n_own
+                    if game_id not in events:
+                        events[game_id] = self.game_events(game_id)
+                    for s in on:
+                        mine = [e for e in events[game_id] if e["session_id"] == s["session_id"]]
+                        row["labelled"] += len(self.current_labels(mine))
+                    row["submitted"] += n_own if any(s.get("submitted") for s in on) else 0
+                elif not errors:
+                    row["open"] += n_own
+                    row["open_seats"].append((game_id, k, n_own))
+        for row in rows.values():
+            row["remaining"] = max(0, q["target"] - row["claimed"])
+        return {"target": q["target"], "players": list(rows.values())}
+
+    def _quota_seat(self):
+        """The seat the "needs labels" button hands out: an open seat of the core player furthest from the target
+        (most actions remaining), preferring seats that don't take them past it."""
+        progress = self.quota_progress()
+        if progress is None:
+            raise LabelError("no per-player target is set (review/quota.json)", 409)
+        short = [r for r in progress["players"] if r["remaining"] > 0]
+        if not short:
+            raise LabelError(f"every player has {progress['target']} actions labeled or in progress", 409)
+        short = [r for r in short if r["open_seats"]]
+        if not short:
+            raise LabelError("the players still short of the target have no open seats left: add games to the pool",
+                             409)
+        r = max(short, key=lambda r: (r["remaining"], random.random()))  # ties: any of them
+        fits = [x for x in r["open_seats"] if x[2] <= r["remaining"]]
+        game_id, seat, _ = random.choice(fits) if fits else min(r["open_seats"], key=lambda x: x[2])
+        return game_id, seat
+
+    def start(self, labeller, game_id=None, seat=None, quota=False):
+        """A new session: the given (game, seat); with `quota`, a seat of a player still short of the per-player
+        target; otherwise a random unclaimed one. A claimed seat is never handed out again (§4.4)."""
         labeller = labeller.strip()
         if not labeller:
             raise LabelError("labeler name is required")
         with _lock:
             claimed = self.claims()
-            if game_id is None:
+            if quota:
+                game_id, seat = self._quota_seat()
+                chosen_by = "quota"
+            elif game_id is None:
                 candidates = [(game_id, k) for game_id, b in self.labelable()
                               for k in range(_players(b)) if (game_id, k) not in claimed]
                 if not candidates:
@@ -463,6 +537,18 @@ def board(store, labeller):
     return sorted(rows, key=lambda r: -r["game_id"])
 
 
+def quota_summary(store):
+    """What the lobby shows about the per-player target, without player names (labellers stay blind to who
+    they're labelling): None without a quota."""
+    progress = store.quota_progress()
+    if progress is None:
+        return None
+    short = [r for r in progress["players"] if r["remaining"] > 0]
+    return {"target": progress["target"], "players": len(progress["players"]), "short": len(short),
+            "remaining": sum(r["remaining"] for r in short),
+            "available": sum(1 for r in short if r["open_seats"])}
+
+
 def admin_report(store):
     """Coverage and contributions at a glance, with real player names (admin only)."""
     sessions = store.sessions()
@@ -537,7 +623,11 @@ def admin_report(store):
     totals.update(labellers=len(labellers), labels=sum(r["labels"] for r in rows.values()),
                   sessions_active=sum(1 for r in rows.values() if r["status"] == "active"),
                   sessions_submitted=sum(1 for r in rows.values() if r["status"] == "submitted"))
-    return {"generated": _now(), "totals": totals,
+    progress = store.quota_progress(sessions)
+    if progress is not None:
+        for r in progress["players"]:
+            r["open_seats"] = len(r["open_seats"])
+    return {"generated": _now(), "totals": totals, "quota": progress,
             "labellers": sorted(labellers, key=lambda p: (-p["labels"], p["labeller"])),
             "sessions": sorted(rows.values(), key=lambda r: r["last_active"], reverse=True),
             "games": games}
