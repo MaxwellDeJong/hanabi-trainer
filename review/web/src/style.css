@@ -764,7 +764,7 @@ th.num {
 
 .tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 10px;
   margin: 8px 0 14px;
 }
@@ -813,6 +813,23 @@ th.num {
 .chart-seg.open,
 .legend.open .swatch {
   background: var(--open);
+}
+
+.quota-progress {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  min-width: 220px;
+}
+
+.quota-progress .meter {
+  flex: 1;
+}
+
+.quota-pct {
+  min-width: 3.5em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .meter-legend {

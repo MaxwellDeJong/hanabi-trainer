@@ -11,8 +11,10 @@ Label mode (docs/review-tool.md §4, §7). Keyed by session. Every call returns 
 (labels.label_view), or 410 once the session has expired (unsubmitted 24 hours after it started):
     GET  /api/sessions?labeller=<name>      the labeller's sessions (lobby)
     GET  /api/board?labeller=<name>         every open game, with each seat's status (lobby)
-    POST /api/sessions        {labeller, game_id?, seat?}
-                                            start a session on that (game, seat), or a random open one
+    GET  /api/quota                         the per-player target, without player names (lobby)
+    POST /api/sessions        {labeller, game_id?, seat?, quota?}
+                                            start a session on that (game, seat); with quota: true, a seat of a
+                                            player still short of the target (review/quota.json); else a random one
     GET  /api/sessions/<sid>                the label view
     POST /api/sessions/<sid>/advance        reveal the next move (refused on your turn until you label)
     POST /api/sessions/<sid>/labels         {turn, choice, also_ok, ms_to_choice, advance}
@@ -69,6 +71,8 @@ class Handler(SimpleHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if path.startswith("/api/sessions") or path == "/api/board":
             return self.session_api("GET", path, parse_qs(query))
+        if path == "/api/quota":
+            return self.send_json(labels.quota_summary(self.store))
         if path == "/api/admin":
             return self.send_json(labels.admin_report(self.store))
         if path == "/api/games":
@@ -116,7 +120,8 @@ class Handler(SimpleHTTPRequestHandler):
                     who = args.get("labeller", [None])[0]
                     rows = [labels.session_summary(store, s) for s in store.sessions(who)]
                     return self.send_json(sorted(rows, key=lambda r: r["started"], reverse=True))
-                s = store.start(str(args.get("labeller", "")), args.get("game_id"), args.get("seat"))
+                s = store.start(str(args.get("labeller", "")), args.get("game_id"), args.get("seat"),
+                                bool(args.get("quota")))
                 return self.send_json(labels.label_view(store, s))
             if path == "/api/board":
                 return self.send_json(labels.board(store, args.get("labeller", [""])[0].strip()))
@@ -179,9 +184,11 @@ def main():
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--labels", type=Path, default=labels.LABELS, help="where sessions and labels are stored")
+    ap.add_argument("--quota", type=Path, default=labels.QUOTA,
+                    help="the per-player label target (default: review/quota.json; none if it doesn't exist)")
     ap.add_argument("--mute", action="store_true", help="play no sounds in the web app (for automated UI checks)")
     args = ap.parse_args()
-    Handler.store = labels.Store(args.labels, BUNDLES)
+    Handler.store = labels.Store(args.labels, BUNDLES, quota=args.quota)
     Handler.mute = args.mute
     server = ThreadingHTTPServer((args.host, args.port), partial(Handler, directory=str(WEB)))
     print(f"Review tool: http://{args.host}:{args.port}/  ({len(list(BUNDLES.glob('*.json')))} bundles; labels in {args.labels}{'; muted' if args.mute else ''})", flush=True)

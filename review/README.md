@@ -32,7 +32,15 @@ The lobby explains itself in hover tooltips: the "?" beside each heading, dotted
 
 ![The lobby: your active and submitted sessions, and the board of every game's seats](screenshots/lobby.png)
 
-**Label mode** (lobby → "Label": enter your name, then start a random open seat, take one from the board,
+**Per-player target** (`review/quota.json`): the labeled actions wanted from each core player (400 each), with
+other account names of the same person counted together; other players don't count. The lobby's **Start a seat
+that needs labels** hands out an open seat of the player furthest from the target, preferring seats that
+don't take them past it, without saying who it is. A seat counts as soon as it's started. The admin view's
+"Labels per player" table shows each player's progress (a bar per player out of the target: submitted, in
+progress, still to label) and how many of their actions are still open in the pool; a "Toward the target" tile
+sums it, counting at most the target per player (`serve.py --quota FILE` to use another file).
+
+**Label mode** (lobby → "Label": enter your name, then start a seat that needs labels, a random open seat, take one from the board,
 or resume a session). You get one seat of a game, players anonymised. Each seat goes to one labeler: the
 board shows every game by ID (with a search box) and whether each seat is open, in progress or
 submitted; a claimed seat can't be taken again (you may take several seats of one game). When the game is over,
@@ -63,6 +71,8 @@ JSON, Esc closes overlays.
 | `server/serve.py` | Local server: `/api/games`, `/api/games/<id>/inspect`, the Label session API and the built web app |
 | `server/labels.py` | Label mode: sessions, label events, and the redacted view the browser gets |
 | `screenshots/` | The screenshots in this README |
+| `quota.json` | The per-player label target and which account names belong to each core player |
+| `pool.txt` | The labeling pool: the game IDs `run.sh` bundles |
 | `labels/` | Label data: `sessions/<id>.json` and `<game_id>.jsonl` events. Not generated: keep it |
 | `oracle/` | hanab.live's own reducer, run from Node |
 | `web/` | The viewer (TypeScript + Vite). Uses hanab.live's card-drawing code, images and sounds unmodified from `vendor/` |

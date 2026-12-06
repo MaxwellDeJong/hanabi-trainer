@@ -2,7 +2,7 @@
 // check in Inspect mode. Unlike the lobby it shows real player names, so it's for admins only
 // (docs/review-tool.md §4.4).
 
-import { getAdmin, listGames, type AdminReport, type GameSummary } from "./api";
+import { getAdmin, listGames, type AdminReport, type GameSummary, type QuotaPlayer } from "./api";
 import { el } from "./table";
 import { heading, headRow, tip } from "./tips";
 
@@ -40,9 +40,16 @@ export async function showAdmin(app: HTMLElement): Promise<void> {
   tile("Seats in progress", String(t.active), `${t.open} open`);
   tile("Turns labeled", `${t.own_turns_submitted} / ${t.own_turns}`, `${pct(t.own_turns_submitted, t.own_turns)} (submitted seats)`);
   tile("Labelers", String(t.labellers), `${t.sessions_active} active · ${t.sessions_submitted} submitted sessions`);
+  if (r.quota !== null) {
+    // Capped per player: labels past one player's target don't make up for another's shortfall.
+    const goal = r.quota.target * r.quota.players.length;
+    const done = r.quota.players.reduce((n, p) => n + Math.min(p.submitted, r.quota!.target), 0);
+    const met = r.quota.players.filter((p) => p.submitted >= r.quota!.target).length;
+    tile("Toward the target", `${done} / ${goal}`, `${pct(done, goal)} · ${met} of ${r.quota.players.length} players at ${r.quota.target}`);
+  }
   tile("Games", `${t.labelable_games} / ${t.games}`,
     t.games > t.labelable_games ? `${t.games - t.labelable_games} excluded (check errors)` : "all open for labeling");
-  page.append(tiles, meter(t), coverageCharts(r.games));
+  page.append(tiles, meter(t), quotaSection(r.quota), coverageCharts(r.games));
 
   // ---- Labelers ---------------------------------------------------------------------------------
   page.append(heading("h2", "Labelers",
@@ -114,6 +121,66 @@ export async function showAdmin(app: HTMLElement): Promise<void> {
   app.replaceChildren(page);
 }
 
+/** Each core player's progress towards the target (review/quota.json), with real names. */
+function quotaSection(q: AdminReport["quota"]): HTMLElement {
+  const box = el("div");
+  if (q === null) return box;
+  box.append(heading("h2", "Labels per player",
+    `Target: ${q.target} labeled actions for each player (review/quota.json; other players don't count). ` +
+    "\"Start a seat that needs labels\" in the lobby hands out an open seat of the player with the most remaining, " +
+    "preferring seats that don't take them past the target."));
+  const rows = q.players.map((p) => [p.aliases.length > 0 ? `${p.player} (also ${p.aliases.join(", ")})` : p.player,
+    "", String(p.submitted), String(p.claimed - p.submitted), `${p.claimed} / ${q.target}`, p.remaining === 0 ? "✓ met" : String(p.remaining),
+    `${p.open} (${p.open_seats} seats)`]);
+  const tbl = table(["Player", "Progress", "Submitted", "In progress", "Claimed", "Remaining", "Open in pool"], rows,
+    ["", "", "num", "num", "num", "num", "num"], QUOTA_TIPS);
+  q.players.forEach((p, i) => {
+    const tr = tbl.rows[i + 1]!;
+    tr.cells[1]!.append(progressBar(p, q.target));
+    if (p.remaining === 0) tr.cells[5]!.classList.add("good");
+    else if (p.open < p.remaining) tr.cells[6]!.classList.add("bad");
+  });
+  const legend = el("div", "control-row meter-legend");
+  for (const [st, word] of [["submitted", "✓ submitted"], ["active", "✎ in progress"], ["open", "still to label"]] as const) {
+    const item = el("span", `legend ${st}`);
+    item.append(el("span", "swatch"), el("span", "", word));
+    legend.append(item);
+  }
+  box.append(tbl, legend);
+  return box;
+}
+
+/** One player's bar out of the target: submitted, then in progress, then what's left; past the target it's full. */
+function progressBar(p: QuotaPlayer, target: number): HTMLElement {
+  const wrap = el("div", "quota-progress");
+  const bar = el("div", "meter");
+  const submitted = Math.min(p.submitted, target);
+  const active = Math.min(p.claimed - p.submitted, target - submitted);
+  for (const [st, n] of [["submitted", submitted], ["active", active], ["open", target - submitted - active]] as const) {
+    if (n <= 0) continue;
+    const seg = el("div", `meter-seg ${st}`);
+    seg.style.flexGrow = String(n);
+    bar.append(seg);
+  }
+  const share = Math.round((100 * p.submitted) / target);
+  tip(wrap, `${p.player}: ${p.submitted} of ${target} labels submitted (${share}%)` +
+    (p.claimed > p.submitted ? `, ${p.claimed - p.submitted} more in progress` : "") +
+    (p.submitted >= target ? ". Target met" : `. ${p.remaining} still to hand out`));
+  wrap.append(bar, el("span", p.submitted >= target ? "quota-pct good" : "quota-pct", p.submitted >= target ? "✓ 100%" : `${share}%`));
+  return wrap;
+}
+
+const QUOTA_TIPS: Record<string, string> = {
+  Progress: "Labels submitted (green) and in progress (yellow), out of the target. The percentage counts submitted labels only",
+  Player: "The player's real name, and their other account names counted with it",
+  Submitted: "Their actions in submitted seats: labeled",
+  "In progress": "Their actions in seats someone is labeling now. They count towards the target from the start, " +
+    "so the button doesn't hand out more of this player than needed",
+  Claimed: "Submitted plus in progress, out of the target",
+  Remaining: "Actions still to hand out to reach the target",
+  "Open in pool": "Their actions in open seats of the labeling pool. Red: fewer than remaining, add games to review/pool.txt",
+};
+
 const LABELER_TIPS: Record<string, string> = {
   Labeler: "The name they entered in the lobby",
   Submitted: "Sessions handed in: seats done",
@@ -135,7 +202,7 @@ const SESSION_TIPS: Record<string, string> = {
   Turn: "The furthest turn reached, out of the game's turns plus the final position",
   Moves: "Moves chosen, out of the seat's own turns",
   Hints: "Times the labeler revealed the real move with the hint",
-  Chosen: "How the seat was taken: random (the Start button) or picked from the lobby's board",
+  Chosen: "How the seat was taken: random (the Start button), quota (the \"needs labels\" button) or picked from the lobby's board",
   "Last active": "Latest activity in this session",
 };
 

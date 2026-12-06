@@ -5,7 +5,8 @@
 //   #/admin                              coverage, labellers' contributions and the games to inspect (admin.ts)
 
 import { ago, showAdmin, until } from "./admin";
-import { getBoard, getInspectBundle, listSessions, startSession, type BoardGame, type Bundle, type SessionSummary } from "./api";
+import { getBoard, getInspectBundle, getQuota, listSessions, startSession, type BoardGame, type Bundle, type QuotaSummary,
+  type SessionSummary } from "./api";
 import { labelActive, labelKey, leaveLabel, redrawLabel, showLabel } from "./label";
 import { closeOverlay, openOverlay, overlayOpen } from "./overlay";
 import { getAdvance, MAX_SECONDS, MIN_SECONDS, setAdvance } from "./settings";
@@ -115,6 +116,10 @@ function labelSection(): HTMLElement {
   name.value = loadName();
   const start = tip(el("button", "chip active", "Start a random open seat"),
     "Start labeling a seat nobody has taken yet, in a game chosen at random");
+  const needed = tip(el("button", "chip active", "Start a seat that needs labels"),
+    "Start labeling a seat of the player furthest from their target number of labels, so the labels go where " +
+    "they're still lacking. You won't be told which player it is");
+  const quotaNote = el("span", "hint");
   const status = el("span", "hint");
   // Without a name, everything that starts a session is greyed out under a hatch (see .no-name in style.css)
   // whose tooltip asks for one; clicking the hatch goes to the name field. The rest of the lobby works as usual.
@@ -126,13 +131,15 @@ function labelSection(): HTMLElement {
     wrap.append(control, hatch);
     return wrap;
   };
-  row.append(el("span", "control-label", "Labeler"), name, needsName(start),
-    el("span", "name-prompt", "← Enter your name to start labeling"), status);
+  const neededWrap = needsName(needed);
+  neededWrap.style.display = "none";  // until /api/quota says a target is set
+  row.append(el("span", "control-label", "Labeler"), name, neededWrap, needsName(start),
+    el("span", "name-prompt", "← Enter your name to start labeling"), quotaNote, status);
   const list = el("div");
   section.append(row, advanceRow(), list);
   noName();
 
-  const begin = async (pick?: { game_id: number; seat: number }): Promise<void> => {
+  const begin = async (pick?: { game_id: number; seat: number } | { quota: true }): Promise<void> => {
     const who = name.value.trim();
     if (who === "") {
       status.textContent = "Enter your name first.";
@@ -154,13 +161,16 @@ function labelSection(): HTMLElement {
     // Without a name there are no sessions of yours, but the board still shows what's left to label.
     let sessions: SessionSummary[];
     let board: BoardGame[];
+    let quota: QuotaSummary | null;
     try {
-      [sessions, board] = await Promise.all([who === "" ? [] : listSessions(who), getBoard(who)]);
+      [sessions, board, quota] = await Promise.all([who === "" ? [] : listSessions(who), getBoard(who),
+        getQuota().catch(() => null)]);
     } catch (error) {
       list.replaceChildren();
       status.textContent = String(error);
       return;
     }
+    showQuota(quota);
     list.replaceChildren();
     // Without a turn, Label mode opens at the furthest turn reached.
     const open = (id: string, turn?: number): void => { location.hash = `#/label/${id}${turn === undefined ? "" : `/${turn}`}`; };
@@ -189,6 +199,23 @@ function labelSection(): HTMLElement {
     }
     list.append(boardSection(board, begin, open, needsName));
   };
+  /** The "needs labels" button and its note; hidden when no target is set. */
+  const showQuota = (q: QuotaSummary | null): void => {
+    // The wrapper (.needs-name, display: inline-flex) would override the hidden attribute, so set display.
+    needed.parentElement!.style.display = q === null ? "none" : "";
+    quotaNote.textContent = "";
+    if (q === null) return;
+    needed.disabled = q.available === 0;
+    quotaNote.textContent = q.short === 0
+      ? `Every player has ${q.target} labels (counting seats in progress).`
+      : `${q.remaining} labels still needed from ${q.short} of ${q.players} players (target ${q.target} each)` +
+        (q.available < q.short ? `; ${q.short - q.available} of them have no open seats left` : "") + ".";
+    tip(needed, q.available === 0
+      ? (q.short === 0 ? "Every player has reached the target" : "The players still short of the target have no open seats left")
+      : "Start labeling a seat of the player furthest from their target number of labels, so the labels go where " +
+        "they're still lacking. You won't be told which player it is");
+  };
+  needed.addEventListener("click", () => void begin({ quota: true }));
   name.addEventListener("input", noName);
   name.addEventListener("change", () => { saveName(name.value.trim()); void refresh(); });
   start.addEventListener("click", () => void begin());
